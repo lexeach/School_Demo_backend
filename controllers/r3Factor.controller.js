@@ -151,7 +151,15 @@ const normalizeQuestion = (q) => ({
   correctAnswer: String(q.correctAnswer || "").trim().toUpperCase(),
 });
 
-const questionKey = (q) => String(q.question || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// Unicode-aware question fingerprint. The previous ASCII-only cleanup removed
+// Hindi and other non-Latin scripts, making every such question look identical.
+const questionKey = (q) => {
+  const raw = String(q?.question || "").normalize("NFKC").toLocaleLowerCase().trim();
+  return raw
+    .replace(/[^\\p{L}\\p{N}]+/gu, " ")
+    .replace(/\\s+/g, " ")
+    .trim();
+};
 
 exports.getOrGenerate = async (req, res) => {
   try {
@@ -226,7 +234,12 @@ exports.generateFactorVerificationQuestions = async (req, res) => {
       const local = new Set();
       for (const q of normalized) {
         const key = questionKey(q);
-        if (!local.has(key) && !previousKeys.has(key)) { local.add(key); unique.push(q); }
+        // Ignore empty fingerprints rather than treating unrelated questions
+        // as duplicates (also protects symbol-heavy/non-Latin content).
+        if (key && !local.has(key) && !previousKeys.has(key)) {
+          local.add(key);
+          unique.push(q);
+        }
         if (unique.length === 3) break;
       }
       if (unique.length === 3) chosen = unique;

@@ -131,10 +131,12 @@ Rules
 4. Use the provided topic, learning objective and keywords while generating questions.
 5. Difficulty should be similar.
 6. Every question must have options A, B, C and D.
-7. Correct answer must be A/B/C/D.
-8. Return ONLY valid JSON.
-9. Do NOT return markdown.
-10. Do NOT return explanation.
+7. Correct answer must be the option label A/B/C/D, not the option text.
+8. Write the question text and ALL four option texts entirely in the requested language stated below. Do not switch to English merely because the topic, keywords, or original question contains English terms.
+9. Preserve the script and language style of the original question where possible. Keep standard scientific/mathematical symbols and commonly used technical terms only when appropriate for that language.
+10. Return ONLY valid JSON with the exact keys shown below.
+11. Do NOT return markdown.
+12. Do NOT return explanation.
 
 [
   {
@@ -150,7 +152,8 @@ Rules
   }
 ]
 
-Language: ${language}
+REQUIRED OUTPUT LANGUAGE: ${language || "the same language as the original question"}.
+This language requirement applies to every generated question and every option. If the supplied language is missing or ambiguous, infer it from the original question and use that language consistently.
 `;
 };
 
