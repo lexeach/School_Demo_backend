@@ -38,112 +38,182 @@ const generateLearningResourcesSequentially = async (
     const startTime = Date.now();
     const paper = paperData?.toObject ? paperData.toObject() : paperData;
 
-    console.log("\n============================================================");
-    console.log("LEARNING RESOURCE GENERATION STARTED (PER-QUESTION MODE)");
-    console.log("Request ID :", requestId);
-    console.log("Paper ID :", paper?._id?.toString());
-    console.log("Language :", paper?.language);
+    console.log("LEARNING RESOURCE GENERATION STARTED", {
+        requestId,
+        paperId: paper?._id?.toString(),
+        requestedQuestions: questionNumbers
+    });
 
-    if (!paper) {
-        console.error("Invalid paper received. Request ID :", requestId);
+    if (!paper || !Array.isArray(paper.questions)) {
+        console.error("Invalid paper received.", requestId);
         return;
     }
 
-    const uniqueQuestionNumbers = [...new Set(
-        questionNumbers.map(Number).filter(Number.isFinite)
-    )];
+    const uniqueQuestionNumbers = [
+        ...new Set(questionNumbers.map(Number).filter(Number.isFinite))
+    ];
 
-    if (!uniqueQuestionNumbers.length) {
-        console.log("No wrong questions found. Request ID :", requestId);
-        return;
-    }
-
-    let successCount = 0;
-    let failedCount = 0;
-
-    // Generate and save each explanation independently. A slow/failed question
-    // cannot discard resources already generated for other questions.
+    // Track only question numbers that still need a saved learning resource.
+    let pending = [];
     for (const questionNumber of uniqueQuestionNumbers) {
-        const originalQuestion = (paper.questions || []).find(
+        const originalQuestion = paper.questions.find(
             q => Number(q.questionNumber) === questionNumber
         );
-
         if (!originalQuestion) {
             console.warn(`Question ${questionNumber} not found in paper.`);
-            failedCount++;
             continue;
         }
 
+        const exists = await LearningVerification.findOne({
+            paper: paper._id,
+            questionIndex: questionNumber
+        }).select("_id");
+
+        if (!exists) pending.push({ questionNumber, originalQuestion });
+    }
+
+    let totalSaved = 0;
+    let totalFailed = 0;
+    let callNumber = 0;
+    const maxCalls = pending.length; // Every successful round must save at least one item.
+
+    while (pending.length > 0 && callNumber < maxCalls) {
+        callNumber++;
+        const currentBatch = pending.slice();
+        const batchNumbers = new Set(currentBatch.map(q => q.questionNumber));
+
+        console.log(`[${requestId}] AI batch ${callNumber}:`, {
+            pendingCount: currentBatch.length,
+            questionNumbers: [...batchNumbers]
+        });
+
+        let aiResponse;
         try {
-            const existing = await LearningVerification.findOne({
-                paper: paper._id,
-                questionIndex: questionNumber
-            });
-
-            if (existing) {
-                console.log(`Learning resource already exists for Question ${questionNumber}; skipping.`);
-                continue;
-            }
-
-            console.log(`\n[${successCount + failedCount + 1}/${uniqueQuestionNumbers.length}] Generating learning resource for Question ${questionNumber}...`);
-            const aiItem = await generateLearningResourcesAI({
+            aiResponse = await generateLearningResourcesAI({
                 className: paper.className || paper.class,
                 subject: paper.subject,
                 syllabus: paper.syllabus,
                 chapter_from: paper.chapter_from,
-                language: paper.language || "English",
-                questionNumber,
-                questions: [originalQuestion]
+                language: paper.language,
+                questions: currentBatch.map(item => item.originalQuestion)
             });
-
-            if (!aiItem || typeof aiItem.explanation !== "string" || !aiItem.explanation.trim()) {
-                throw new Error(`AI returned an empty explanation for Question ${questionNumber}.`);
-            }
-
-            await LearningVerification.create({
-                paper: paper._id,
-                questionIndex: questionNumber,
-                originalQuestion,
-                topic: aiItem.topic || "",
-                learningObjective: aiItem.learningObjective || "",
-                keywords: Array.isArray(aiItem.keywords) ? aiItem.keywords : [],
-                explanation: aiItem.explanation,
-                videos: [],
-                pdfs: [],
-                videoSearchQuery: aiItem.videoSearchQuery || "",
-                pdfSearchQuery: aiItem.pdfSearchQuery || "",
-                questions: [],
-                totalQuestions: 0,
-                score: 0,
-                scorePercentage: 0,
-                status: "Pending",
-                attempts: 0,
-                createdBy: paper.author || paper.authorId
-            });
-
-            successCount++;
-            console.log(`Question ${questionNumber}: learning resource generated and saved successfully.`);
         } catch (error) {
-            failedCount++;
-            console.error(`Question ${questionNumber}: learning resource generation failed.`, error.message);
-            console.error("Request ID :", requestId);
-            console.error(error.stack);
-            // Continue with the next question; successful records remain saved.
+            console.error(`[${requestId}] AI batch ${callNumber} failed:`, error.message);
+            // Stop this run safely. Already-saved explanations remain in MongoDB.
+            totalFailed += pending.length;
+            break;
         }
+
+        if (!aiResponse || !Array.isArray(aiResponse.questions)) {
+            console.error(`[${requestId}] AI batch ${callNumber} returned no questions array.`);
+            totalFailed += pending.length;
+            break;
+        }
+
+        // Keep only valid responses for questions actually requested in this batch.
+        const responseMap = new Map();
+        for (const item of aiResponse.questions) {
+            const number = Number(item?.questionNumber);
+            const valid =
+                Number.isFinite(number) &&
+                batchNumbers.has(number) &&
+                typeof item.topic === "string" && item.topic.trim() &&
+                typeof item.learningObjective === "string" && item.learningObjective.trim() &&
+                Array.isArray(item.keywords) &&
+                typeof item.explanation === "string" && item.explanation.trim();
+
+            if (valid && !responseMap.has(number)) responseMap.set(number, item);
+        }
+
+        let savedThisCall = 0;
+
+        // Save each valid explanation immediately; do not wait for the whole batch.
+        for (const pendingItem of currentBatch) {
+            const { questionNumber, originalQuestion } = pendingItem;
+            const aiItem = responseMap.get(questionNumber);
+            if (!aiItem) continue;
+
+            try {
+                // Recheck to avoid duplicates if another worker saved it meanwhile.
+                const existing = await LearningVerification.findOne({
+                    paper: paper._id,
+                    questionIndex: questionNumber
+                }).select("_id");
+
+                if (!existing) {
+                    await LearningVerification.create({
+                        paper: paper._id,
+                        questionIndex: questionNumber,
+                        originalQuestion,
+                        topic: aiItem.topic.trim(),
+                        learningObjective: aiItem.learningObjective.trim(),
+                        keywords: aiItem.keywords,
+                        explanation: aiItem.explanation.trim(),
+                        videos: [],
+                        pdfs: [],
+                        videoSearchQuery: typeof aiItem.videoSearchQuery === "string"
+                            ? aiItem.videoSearchQuery : "",
+                        pdfSearchQuery: typeof aiItem.pdfSearchQuery === "string"
+                            ? aiItem.pdfSearchQuery : "",
+                        questions: [],
+                        totalQuestions: 0,
+                        score: 0,
+                        scorePercentage: 0,
+                        status: "Pending",
+                        attempts: 0,
+                        createdBy: paper.author || paper.authorId
+                    });
+                    savedThisCall++;
+                }
+
+            } catch (error) {
+                // Duplicate-key races are treated as already completed.
+                if (error.code === 11000) {
+                    } else {
+                    console.error(
+                        `[${requestId}] Save failed for question ${questionNumber}:`,
+                        error.message
+                    );
+                }
+            }
+        }
+
+        totalSaved += savedThisCall;
+
+        // Refresh pending state from DB. This ensures only genuinely missing records
+        // are sent in the next API call, including records saved by another worker.
+        const stillPending = [];
+        for (const item of currentBatch) {
+            const exists = await LearningVerification.findOne({
+                paper: paper._id,
+                questionIndex: item.questionNumber
+            }).select("_id");
+            if (!exists) stillPending.push(item);
+        }
+
+        console.log(`[${requestId}] Batch ${callNumber} saved ${savedThisCall}; remaining ${stillPending.length}.`);
+
+        // No progress means another identical request is unlikely to help.
+        if (stillPending.length >= currentBatch.length) {
+            totalFailed += stillPending.length;
+            break;
+        }
+
+        pending = stillPending;
     }
 
-    const executionTime = Date.now() - startTime;
-    console.log("\n============================================================");
-    console.log("LEARNING RESOURCE GENERATION COMPLETED");
-    console.log("Request ID :", requestId);
-    console.log("Paper ID :", paper._id?.toString());
-    console.log("Total Questions :", uniqueQuestionNumbers.length);
-    console.log("Learning Records Created :", successCount);
-    console.log("Learning Records Failed :", failedCount);
-    console.log("Execution Time :", `${executionTime} ms`);
-    console.log("============================================================\n");
-};
+    if (pending.length > 0 && totalFailed === 0) totalFailed += pending.length;
 
+    console.log("LEARNING RESOURCE GENERATION FINISHED", {
+        requestId,
+        paperId: paper._id?.toString(),
+        totalRequested: uniqueQuestionNumbers.length,
+        totalSaved,
+        remainingOrFailed: totalFailed,
+        aiCalls: callNumber,
+        executionTimeMs: Date.now() - startTime
+    });
+};
 
 
 

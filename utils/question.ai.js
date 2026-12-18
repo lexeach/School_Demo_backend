@@ -47,7 +47,7 @@ const getGenerateQuestion = async ({
 
      const aiResponse = await Promise.race([
     ai.generateJson(prompt),
-    timeoutPromise(30000)
+    timeoutPromise(90000)
 ]);
 
 console.log("========== QUESTION AI RESPONSE ==========");
@@ -221,21 +221,25 @@ console.log("=====================================\n");
 
             );
 
-            const timeoutMs = Math.max(
-                30000,
-                Number(process.env.LEARNING_RESOURCE_AI_TIMEOUT_MS) || 90000
-            );
-            let timeoutHandle;
-            const aiRequest = ai.generateJson(prompt);
-            const parsedResponse = await Promise.race([
-                aiRequest,
-                new Promise((_, reject) => {
-                    timeoutHandle = setTimeout(
-                        () => reject(new Error(`Request timeout after ${timeoutMs}ms`)),
-                        timeoutMs
-                    );
-                })
-            ]).finally(() => clearTimeout(timeoutHandle));
+            const timeoutPromise = ms =>
+
+                new Promise((_, reject) =>
+
+                    setTimeout(
+
+                        () => reject(new Error("Request timeout")),
+
+                        ms
+
+                    )
+
+                );
+
+            const parsedResponse =
+    await Promise.race([
+        ai.generateJson(prompt),
+        timeoutPromise(30000)
+    ]);
 
 console.log("\n========== LEARNING AI RESPONSE ==========");
 console.dir(parsedResponse, { depth: null });
@@ -258,26 +262,24 @@ console.log("==========================================\n");
             //--------------------------------------------------
 
             if (specificQuestion) {
-                // The shared prompt returns { questions: [...] } for both
-                // single-question and bulk requests. Normalize the single item.
-                const expectedNumber = Number(questionData.questionNumber);
-                const generatedItem = Array.isArray(parsedResponse?.questions)
-                    ? parsedResponse.questions.find(
-                        item => Number(item.questionNumber) === expectedNumber
-                    ) || parsedResponse.questions[0]
-                    : parsedResponse;
 
-                if (
-                    !generatedItem ||
-                    !generatedItem.topic ||
-                    !generatedItem.learningObjective ||
-                    !Array.isArray(generatedItem.keywords) ||
-                    typeof generatedItem.explanation !== "string" ||
-                    !generatedItem.explanation.trim()
-                ) {
-                    throw new Error("Invalid single-question learning resource response.");
-                }
-                return generatedItem;
+
+    if (
+
+    !parsedResponse.topic ||
+    !parsedResponse.learningObjective ||
+    !Array.isArray(parsedResponse.keywords) ||
+    typeof parsedResponse.explanation !== "string"
+
+) {
+
+    throw new Error(
+        "Invalid learning resource response."
+    );
+
+}
+                return parsedResponse;
+
             }
 
             //--------------------------------------------------
@@ -326,27 +328,8 @@ parsedResponse.questions.forEach(q => {
 
 });
 
-if (
-
-    parsedResponse.questions.some(
-        question =>
-            !question.questionNumber ||
-            !question.topic ||
-            !question.learningObjective ||
-            !Array.isArray(question.keywords) ||
-            typeof question.explanation !== "string"
-
-    )
-
-) 
-{
-
-    throw new Error(
-        "Invalid learning resource response."
-    );
-
-}
-
+// Bulk generation is partial-success tolerant. The controller validates
+// and saves each returned question independently, then requests only unsaved items.
 return parsedResponse;
 
         }

@@ -13,12 +13,9 @@ function getClient() {
         }
 
         client = new OpenAI({
-            apiKey: process.env.OPENAI_API_KEY,
-            timeout: Math.max(
-                60000,
-                Number(process.env.OPENAI_REQUEST_TIMEOUT_MS) || 120000
-            ),
-            maxRetries: 1
+
+            apiKey: process.env.OPENAI_API_KEY
+
         });
 
     }
