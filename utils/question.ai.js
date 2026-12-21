@@ -47,7 +47,7 @@ const getGenerateQuestion = async ({
 
      const aiResponse = await Promise.race([
     ai.generateJson(prompt),
-    timeoutPromise(90000)
+    timeoutPromise(30000)
 ]);
 
 console.log("========== QUESTION AI RESPONSE ==========");
@@ -221,18 +221,25 @@ console.log("=====================================\n");
 
             );
 
-            // IMPORTANT:
-            // Do not race the provider request against a short local timer.
-            // Promise.race does not cancel the underlying OpenAI request. It can
-            // therefore reject this function while OpenAI is still generating;
-            // the late response is then discarded and nothing gets saved.
-            // Await the real provider response so the controller can persist
-            // every valid explanation returned by this call.
-            const aiStartedAt = Date.now();
-            const parsedResponse = await ai.generateJson(prompt);
-            console.log(
-                `Learning AI response received in ${Date.now() - aiStartedAt}ms.`
-            );
+            const timeoutPromise = ms =>
+
+                new Promise((_, reject) =>
+
+                    setTimeout(
+
+                        () => reject(new Error("Request timeout")),
+
+                        ms
+
+                    )
+
+                );
+
+            const parsedResponse =
+    await Promise.race([
+        ai.generateJson(prompt),
+        timeoutPromise(30000)
+    ]);
 
 console.log("\n========== LEARNING AI RESPONSE ==========");
 console.dir(parsedResponse, { depth: null });
@@ -321,8 +328,27 @@ parsedResponse.questions.forEach(q => {
 
 });
 
-// Bulk generation is partial-success tolerant. The controller validates
-// and saves each returned question independently, then requests only unsaved items.
+if (
+
+    parsedResponse.questions.some(
+        question =>
+            !question.questionNumber ||
+            !question.topic ||
+            !question.learningObjective ||
+            !Array.isArray(question.keywords) ||
+            typeof question.explanation !== "string"
+
+    )
+
+) 
+{
+
+    throw new Error(
+        "Invalid learning resource response."
+    );
+
+}
+
 return parsedResponse;
 
         }

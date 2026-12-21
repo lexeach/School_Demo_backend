@@ -9,6 +9,7 @@ const {
 const Paper = require("../models/paper.model");
 const User = require("../models/user.model");
 const Children = require("../models/child.model");
+const ChapterCompletion = require("../models/chapterCompletion.model");
 
 // NEW MODEL
 
@@ -34,186 +35,795 @@ const generateLearningResourcesSequentially = async (
     paperData,
     questionNumbers = []
 ) => {
-    const requestId = `LR-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+
+    //---------------------------------------------------
+    // Request Information
+    //---------------------------------------------------
+
+    const requestId =
+        `LR-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+
     const startTime = Date.now();
-    const paper = paperData?.toObject ? paperData.toObject() : paperData;
 
-    console.log("LEARNING RESOURCE GENERATION STARTED", {
-        requestId,
-        paperId: paper?._id?.toString(),
-        requestedQuestions: questionNumbers
-    });
+    console.log("\n");
+    console.log("============================================================");
+    console.log("LEARNING RESOURCE GENERATION STARTED");
+    console.log("============================================================");
+    console.log("Request ID :", requestId);
+    console.log("Started At :", new Date().toISOString());
 
-    if (!paper || !Array.isArray(paper.questions)) {
-        console.error("Invalid paper received.", requestId);
+    //---------------------------------------------------
+    // Normalize Paper
+    //---------------------------------------------------
+
+    const paper =
+        paperData?.toObject
+            ? paperData.toObject()
+            : paperData;
+
+    if (!paper) {
+
+        console.error("Invalid paper received.");
+        console.error("Request ID :", requestId);
+
         return;
+
     }
+
+    console.log("Paper ID :", paper._id?.toString());
+    console.log("Author :", paper.author || paper.authorId);
+    console.log("Subject :", paper.subject);
+    console.log("Class :", paper.className || paper.class);
+    console.log("Language :", paper.language);
+    console.log("Chapter :", paper.chapter_from);
+
+    //---------------------------------------------------
+    // Incoming Questions
+    //---------------------------------------------------
+
+    console.log("\nIncoming Wrong Question Numbers:");
+    console.dir(questionNumbers, { depth: null });
+
+    //---------------------------------------------------
+    // Unique Question Numbers
+    //---------------------------------------------------
 
     const uniqueQuestionNumbers = [
-        ...new Set(questionNumbers.map(Number).filter(Number.isFinite))
+
+        ...new Set(
+
+            questionNumbers
+                .map(Number)
+                .filter(Number.isFinite)
+
+        )
+
     ];
 
-    // Track only question numbers that still need a saved learning resource.
-    let pending = [];
-    for (const questionNumber of uniqueQuestionNumbers) {
-        const originalQuestion = paper.questions.find(
-            q => Number(q.questionNumber) === questionNumber
-        );
-        if (!originalQuestion) {
-            console.warn(`Question ${questionNumber} not found in paper.`);
-            continue;
-        }
+    console.log("\nUnique Wrong Questions:");
+    console.dir(uniqueQuestionNumbers, { depth: null });
 
-        const exists = await LearningVerification.findOne({
-            paper: paper._id,
-            questionIndex: questionNumber
-        }).select("_id");
+    if (uniqueQuestionNumbers.length === 0) {
 
-        if (!exists) pending.push({ questionNumber, originalQuestion });
+        console.log("No wrong questions found.");
+        console.log("Request ID :", requestId);
+
+        return;
+
     }
 
-    let totalSaved = 0;
-    let totalFailed = 0;
-    let callNumber = 0;
-    const maxCalls = pending.length; // Every successful round must save at least one item.
+    //---------------------------------------------------
+    // Collect Pending Questions
+    //---------------------------------------------------
 
-    while (pending.length > 0 && callNumber < maxCalls) {
-        callNumber++;
-        const currentBatch = pending.slice();
-        const batchNumbers = new Set(currentBatch.map(q => q.questionNumber));
+    const pendingQuestions = [];
 
-        console.log(`[${requestId}] AI batch ${callNumber}:`, {
-            pendingCount: currentBatch.length,
-            questionNumbers: [...batchNumbers]
+    for (const questionNumber of uniqueQuestionNumbers) {
+
+        console.log("\n-------------------------------------");
+        console.log("Checking Question :", questionNumber);
+
+        const originalQuestion =
+            paper.questions.find(
+
+                q =>
+
+                    Number(q.questionNumber) ===
+                    Number(questionNumber)
+
+            );
+
+        if (!originalQuestion) {
+
+            console.warn(
+                `Question ${questionNumber} not found in paper.`
+            );
+
+            continue;
+
+        }
+
+        console.log("Question Found");
+
+        const alreadyExists =
+            await LearningVerification.findOne({
+
+                paper: paper._id,
+
+                questionIndex: questionNumber,
+
+            });
+
+        if (alreadyExists) {
+
+            console.log(
+                `Learning resource already exists for Question ${questionNumber}`
+            );
+
+            continue;
+
+        }
+
+        console.log("Queued for AI Generation");
+
+        pendingQuestions.push({
+
+            questionNumber,
+
+            originalQuestion,
+
         });
 
-        let aiResponse;
-        try {
-            aiResponse = await generateLearningResourcesAI({
-                className: paper.className || paper.class,
-                subject: paper.subject,
-                syllabus: paper.syllabus,
-                chapter_from: paper.chapter_from,
-                language: paper.language,
-                questions: currentBatch.map(item => item.originalQuestion)
-            });
-        } catch (error) {
-            console.error(`[${requestId}] AI batch ${callNumber} failed:`, error.message);
-            // Stop this run safely. Already-saved explanations remain in MongoDB.
-            totalFailed += pending.length;
-            break;
-        }
-
-        if (!aiResponse || !Array.isArray(aiResponse.questions)) {
-            console.error(`[${requestId}] AI batch ${callNumber} returned no questions array.`);
-            totalFailed += pending.length;
-            break;
-        }
-
-        // Keep only valid responses for questions actually requested in this batch.
-        const responseMap = new Map();
-        for (const item of aiResponse.questions) {
-            const number = Number(item?.questionNumber);
-            const valid =
-                Number.isFinite(number) &&
-                batchNumbers.has(number) &&
-                typeof item.topic === "string" && item.topic.trim() &&
-                typeof item.learningObjective === "string" && item.learningObjective.trim() &&
-                Array.isArray(item.keywords) &&
-                typeof item.explanation === "string" && item.explanation.trim();
-
-            if (valid && !responseMap.has(number)) responseMap.set(number, item);
-        }
-
-        let savedThisCall = 0;
-
-        // Save each valid explanation immediately; do not wait for the whole batch.
-        for (const pendingItem of currentBatch) {
-            const { questionNumber, originalQuestion } = pendingItem;
-            const aiItem = responseMap.get(questionNumber);
-            if (!aiItem) continue;
-
-            try {
-                // Recheck to avoid duplicates if another worker saved it meanwhile.
-                const existing = await LearningVerification.findOne({
-                    paper: paper._id,
-                    questionIndex: questionNumber
-                }).select("_id");
-
-                if (!existing) {
-                    await LearningVerification.create({
-                        paper: paper._id,
-                        questionIndex: questionNumber,
-                        originalQuestion,
-                        topic: aiItem.topic.trim(),
-                        learningObjective: aiItem.learningObjective.trim(),
-                        keywords: aiItem.keywords,
-                        explanation: aiItem.explanation.trim(),
-                        videos: [],
-                        pdfs: [],
-                        videoSearchQuery: typeof aiItem.videoSearchQuery === "string"
-                            ? aiItem.videoSearchQuery : "",
-                        pdfSearchQuery: typeof aiItem.pdfSearchQuery === "string"
-                            ? aiItem.pdfSearchQuery : "",
-                        questions: [],
-                        totalQuestions: 0,
-                        score: 0,
-                        scorePercentage: 0,
-                        status: "Pending",
-                        attempts: 0,
-                        createdBy: paper.author || paper.authorId
-                    });
-                    savedThisCall++;
-                }
-
-            } catch (error) {
-                // Duplicate-key races are treated as already completed.
-                if (error.code === 11000) {
-                    } else {
-                    console.error(
-                        `[${requestId}] Save failed for question ${questionNumber}:`,
-                        error.message
-                    );
-                }
-            }
-        }
-
-        totalSaved += savedThisCall;
-
-        // Refresh pending state from DB. This ensures only genuinely missing records
-        // are sent in the next API call, including records saved by another worker.
-        const stillPending = [];
-        for (const item of currentBatch) {
-            const exists = await LearningVerification.findOne({
-                paper: paper._id,
-                questionIndex: item.questionNumber
-            }).select("_id");
-            if (!exists) stillPending.push(item);
-        }
-
-        console.log(`[${requestId}] Batch ${callNumber} saved ${savedThisCall}; remaining ${stillPending.length}.`);
-
-        // No progress means another identical request is unlikely to help.
-        if (stillPending.length >= currentBatch.length) {
-            totalFailed += stillPending.length;
-            break;
-        }
-
-        pending = stillPending;
     }
 
-    if (pending.length > 0 && totalFailed === 0) totalFailed += pending.length;
+    console.log("\n=================================================");
+    console.log("Pending Questions Count :", pendingQuestions.length);
+    console.log(
+        "Pending Question Numbers :",
+        pendingQuestions.map(q => q.questionNumber)
+    );
+    console.log("=================================================\n");
 
-    console.log("LEARNING RESOURCE GENERATION FINISHED", {
-        requestId,
-        paperId: paper._id?.toString(),
-        totalRequested: uniqueQuestionNumbers.length,
-        totalSaved,
-        remainingOrFailed: totalFailed,
-        aiCalls: callNumber,
-        executionTimeMs: Date.now() - startTime
-    });
+    if (pendingQuestions.length === 0) {
+
+        console.log(
+            "No new learning resources to generate."
+        );
+
+        console.log("Request ID :", requestId);
+
+        return;
+
+    }
+
+    //---------------------------------------------------
+    // Prepare AI Input
+    //---------------------------------------------------
+
+    const questionsForAI =
+        pendingQuestions.map(
+            item => item.originalQuestion
+        );
+
+    console.log("Preparing AI Payload...");
+    console.log("Questions Sent To AI :", questionsForAI.length);
+
+    console.log("\n========== AI PAYLOAD ==========");
+    console.dir(questionsForAI, { depth: null });
+    console.log("================================\n");
+
+    
+	//---------------------------------------------------
+// AI Call
+//---------------------------------------------------
+
+let aiResponse;
+
+const aiStartTime = Date.now();
+
+console.log("\n=================================================");
+console.log("AI REQUEST STARTED");
+console.log("=================================================");
+console.log("Request ID :", requestId);
+console.log("Questions :", questionsForAI.length);
+
+try {
+
+    aiResponse =
+        await generateLearningResourcesAI({
+
+            className:
+                paper.className ||
+                paper.class,
+
+            subject:
+                paper.subject,
+
+            syllabus:
+                paper.syllabus,
+
+            chapter_from:
+                paper.chapter_from,
+
+            language:
+                paper.language,
+
+            questions:
+                questionsForAI,
+
+        });
+
+    const aiTime =
+        Date.now() - aiStartTime;
+
+    console.log("\n=================================================");
+    console.log("AI RESPONSE RECEIVED");
+    console.log("=================================================");
+    console.log("Request ID :", requestId);
+    console.log("Execution Time :", aiTime + " ms");
+
+} catch (error) {
+
+    console.error("\n=================================================");
+    console.error("AI REQUEST FAILED");
+    console.error("=================================================");
+    console.error("Request ID :", requestId);
+    console.error("Message :", error.message);
+
+    if (error.code) {
+
+        console.error("Code :", error.code);
+
+    }
+
+    if (error.status) {
+
+        console.error("Status :", error.status);
+
+    }
+
+    console.error(error.stack);
+
+    console.error("=================================================\n");
+
+    return;
+
+}
+
+console.log("\n================ AI RAW RESPONSE ================");
+
+console.dir(aiResponse, {
+
+    depth: null,
+    colors: true
+
+});
+
+console.log("=================================================\n");
+
+//---------------------------------------------------
+// Validate Response
+//---------------------------------------------------
+
+console.log("Validating AI Response...");
+
+if (!aiResponse) {
+
+    console.error("AI Response is NULL");
+    console.error("Request ID :", requestId);
+
+    return;
+
+}
+
+if (typeof aiResponse !== "object") {
+
+    console.error("AI Response is not an object");
+    console.error("Actual Type :", typeof aiResponse);
+
+    return;
+
+}
+
+console.log("Response Type :", typeof aiResponse);
+
+console.log("Response Keys :");
+
+console.dir(
+
+    Object.keys(aiResponse),
+
+    { depth: null }
+
+);
+
+if (!Array.isArray(aiResponse.questions)) {
+
+    console.error("\nquestions[] not found.");
+
+    console.error("Received Object:");
+
+    console.dir(
+        aiResponse,
+        { depth: null }
+    );
+
+    return;
+
+}
+
+//=================================================
+// Validate Every AI Question
+//=================================================
+
+for (const item of aiResponse.questions) {
+
+    if (!item.topic) {
+        item.topic = "";
+    }
+
+    if (!item.learningObjective) {
+        item.learningObjective = "";
+    }
+
+    if (!Array.isArray(item.keywords)) {
+        item.keywords = [];
+    }
+
+    if (typeof item.explanation !== "string") {
+        item.explanation = "";
+    }
+
+    if (typeof item.videoSearchQuery !== "string") {
+
+    item.videoSearchQuery = "";
+
+}
+
+if (typeof item.pdfSearchQuery !== "string") {
+
+    item.pdfSearchQuery = "";
+
+}
+
+}
+	
+   for (const item of aiResponse.questions) {
+
+    console.log("\n--------------------------------");
+
+    console.log("Question :", item.questionNumber);
+
+    console.log("Topic :", item.topic);
+
+    console.log("Learning Objective :", item.learningObjective);
+
+    console.log(
+        "Keywords :",
+        item.keywords
+    );
+
+    console.log(
+        "Explanation :",
+        item.explanation
+            ? item.explanation.substring(0,150) + "..."
+            : ""
+    );
+
+    console.log(
+        "Video Query :",
+        item.videoSearchQuery
+    );
+
+    console.log(
+        "PDF Query :",
+        item.pdfSearchQuery
+    );
+
+}
+
+
+console.log(
+
+    "Learning Resources Returned :",
+
+    aiResponse.questions.length
+
+);
+
+if (aiResponse.questions.length === 0) {
+
+    console.error(
+
+        "AI returned empty questions array."
+
+    );
+
+    return;
+
+}
+
+console.log("\nReturned Question Numbers:");
+
+console.log(
+
+    aiResponse.questions.map(
+
+        item => item.questionNumber
+
+    )
+
+);
+
+console.log("AI Response Validation : SUCCESS\n");
+
+	
+    //---------------------------------------------------
+    // Create Fast Lookup Map
+    //---------------------------------------------------
+
+   //---------------------------------------------------
+// Create Fast Lookup Map
+//---------------------------------------------------
+
+console.log("\n=================================================");
+console.log("CREATING AI LOOKUP MAP");
+console.log("=================================================");
+
+const aiMap = new Map();
+
+for (const item of aiResponse.questions) {
+
+    if (
+        item &&
+        item.questionNumber !== undefined
+    ) {
+
+        aiMap.set(
+            Number(item.questionNumber),
+            item
+        );
+
+        console.log(
+            `Mapped AI Question -> ${item.questionNumber}`
+        );
+
+    }
+
+}
+
+console.log(
+    "Total AI Records :",
+    aiMap.size
+);
+
+//---------------------------------------------------
+// Save Learning Resources
+//---------------------------------------------------
+
+let successCount = 0;
+let failedCount = 0;
+
+console.log("\n=================================================");
+console.log("STARTING DATABASE SAVE");
+console.log("=================================================");
+
+for (const pending of pendingQuestions) {
+
+    try {
+
+        const {
+
+            questionNumber,
+
+            originalQuestion,
+
+        } = pending;
+
+        console.log("\n----------------------------------------");
+        console.log("Saving Question :", questionNumber);
+
+        const aiItem =
+            aiMap.get(
+                Number(questionNumber)
+            );
+
+        if (!aiItem) {
+
+            console.warn(
+                `AI response missing for Question ${questionNumber}`
+            );
+
+            failedCount++;
+
+            continue;
+
+        }
+
+        console.log("Topic :", aiItem.topic);
+
+        console.log(
+            "Learning Objective :",
+            aiItem.learningObjective
+        );
+
+        console.log(
+            "Keywords :",
+            Array.isArray(aiItem.keywords)
+                ? aiItem.keywords.length
+                : 0
+        );
+
+  console.log(
+    "Keywords :",
+    Array.isArray(aiItem.keywords)
+        ? aiItem.keywords
+        : []
+);
+
+console.log(
+    "Explanation :",
+    aiItem.explanation || ""
+);
+
+console.log(
+    "Video Search Query :",
+    aiItem.videoSearchQuery || ""
+);
+
+console.log(
+    "PDF Search Query :",
+    aiItem.pdfSearchQuery || ""
+);
+
+		console.log("\n=======================================");
+console.log("FRONTEND SEARCH REQUEST");
+console.log("=======================================");
+
+console.log("Question :", questionNumber);
+
+console.log(
+    "Video Query :",
+    aiItem.videoSearchQuery
+);
+
+console.log(
+    "PDF Query :",
+    aiItem.pdfSearchQuery
+);
+
+console.log("=======================================\n");
+
+		//----------------------------------------------------
+//--------------------------------------------------
+// Frontend Search Architecture
+//--------------------------------------------------
+
+const videos = [];
+const pdfs = [];
+
+console.log("\n=======================================");
+console.log("FRONTEND SEARCH MODE");
+console.log("=======================================");
+console.log("Video Query :", aiItem.videoSearchQuery);
+console.log("PDF Query :", aiItem.pdfSearchQuery);
+console.log("=======================================\n");
+		//--------------------------------------------------
+// Future Provider Cache
+//--------------------------------------------------
+
+const learningDoc =
+    await LearningVerification.create({
+
+                paper: paper._id,
+
+                questionIndex: questionNumber,
+
+                originalQuestion,
+
+                topic:
+                    aiItem.topic || "",
+
+                learningObjective:
+                    aiItem.learningObjective || "",
+
+               keywords:
+    Array.isArray(aiItem.keywords)
+        ? aiItem.keywords
+        : [],
+
+explanation:
+    aiItem.explanation || "",
+
+videos,
+
+pdfs,
+
+videoSearchQuery:
+    aiItem.videoSearchQuery || "",
+
+pdfSearchQuery:
+    aiItem.pdfSearchQuery || "",
+questions: [],
+
+                totalQuestions: 0,
+
+                score: 0,
+
+                scorePercentage: 0,
+
+                status: "Pending",
+
+                attempts: 0,
+
+                createdBy:
+                    paper.author ||
+                    paper.authorId,
+
+            });
+
+        successCount++;
+
+        console.log(
+            "Mongo Save : SUCCESS"
+        );
+
+        console.log(
+            "LearningVerification ID :",
+            learningDoc._id.toString()
+        );
+
+    }
+
+    catch (error) {
+
+        failedCount++;
+
+        console.error("\n========================================");
+
+        console.error(
+            `DATABASE SAVE FAILED (Question ${pending.questionNumber})`
+        );
+
+        console.error(
+            "Request ID :",
+            requestId
+        );
+
+        console.error(
+            "Paper ID :",
+            paper._id.toString()
+        );
+
+        console.error(
+            "Message :",
+            error.message
+        );
+
+        console.error(
+            error.stack
+        );
+
+        console.error(
+            "========================================\n"
+        );
+
+    }
+
+}
+
+    //---------------------------------------------------
+    // Finished
+    //---------------------------------------------------
+
+   //---------------------------------------------------
+// Finished
+//---------------------------------------------------
+
+const totalExecutionTime =
+    Date.now() - startTime;
+
+console.log("\n");
+console.log("============================================================");
+console.log("LEARNING RESOURCE GENERATION COMPLETED");
+console.log("============================================================");
+
+console.log("Request ID :", requestId);
+
+console.log(
+    "Paper ID :",
+    paper._id?.toString()
+);
+
+console.log(
+    "Total Wrong Questions :",
+    uniqueQuestionNumbers.length
+);
+
+console.log(
+    "Questions Sent To AI :",
+    questionsForAI.length
+);
+
+console.log(
+    "Learning Records Created :",
+    successCount
+);
+
+console.log(
+    "Learning Records Failed :",
+    failedCount
+);
+
+console.log(
+    "Execution Time :",
+    `${totalExecutionTime} ms`
+);
+
+console.log(
+    "Completed At :",
+    new Date().toISOString()
+);
+
+console.log(
+    "Node Version :",
+    process.version
+);
+
+const memory =
+    process.memoryUsage();
+
+console.log("\nMemory Usage");
+
+console.log(
+    "RSS :",
+    `${(memory.rss / 1024 / 1024).toFixed(2)} MB`
+);
+
+console.log(
+    "Heap Total :",
+    `${(memory.heapTotal / 1024 / 1024).toFixed(2)} MB`
+);
+
+console.log(
+    "Heap Used :",
+    `${(memory.heapUsed / 1024 / 1024).toFixed(2)} MB`
+);
+
+console.log(
+    "External :",
+    `${(memory.external / 1024 / 1024).toFixed(2)} MB`
+);
+
+console.log("\nSummary");
+
+console.table({
+
+    requestId,
+
+    paperId:
+        paper._id?.toString(),
+
+    aiQuestions:
+        questionsForAI.length,
+
+    created:
+        successCount,
+
+    failed:
+        failedCount,
+
+    executionTime:
+        `${totalExecutionTime} ms`
+
+});
+
+console.log("============================================================");
+console.log("END OF LEARNING RESOURCE GENERATION");
+console.log("============================================================\n");
+
 };
+
 
 
 
@@ -752,6 +1362,40 @@ exports.questionAnswer = async (req, res) => {
         }
 
         console.log("Answers Saved Successfully");
+
+        // Keep Smart Learning Cycle status in sync with the existing paper submission flow.
+        if (updatedPaper.learningCycleCompletionId) {
+            const submittedAnswers = Array.isArray(answers) ? answers : [];
+            const answerable = submittedAnswers.filter((answer) => answer && answer.option !== "E");
+            const correctCount = answerable.filter((answer) => {
+                const question = (responsePayload?.questions || []).find(
+                    (item) => Number(item.questionNumber) === Number(answer.questionNumber)
+                );
+                return question && question.correctAnswer === answer.option;
+            }).length;
+            const wrongCount = Math.max(0, answerable.length - correctCount);
+            const accuracy = answerable.length ? Math.round((correctCount / answerable.length) * 100) : 0;
+            let nextAction = "Review the result and continue to the next chapter.";
+            if (accuracy < 50) nextAction = "Revise the chapter and complete targeted learning before reassessment.";
+            else if (accuracy < 70) nextAction = "Practice the weaker topics and then reassess the chapter.";
+            else if (accuracy < 90) nextAction = "Complete targeted practice for the missed questions.";
+            await ChapterCompletion.findByIdAndUpdate(
+                updatedPaper.learningCycleCompletionId,
+                {
+                    status: "Assessment Attempted",
+                    insights: {
+                        totalQuestions: (responsePayload?.questions || []).length,
+                        attempted: answerable.length,
+                        correct: correctCount,
+                        wrong: wrongCount,
+                        accuracy,
+                        nextAction,
+                        generatedAt: new Date(),
+                    },
+                },
+                { new: true }
+            );
+        }
 
         //---------------------------------------------------
         // Prepare Response

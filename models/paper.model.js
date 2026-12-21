@@ -29,6 +29,8 @@ const paperSchema = new mongoose.Schema(
     isExplanationGenerated: { type: Boolean, default: false },
 
     // ===== NEW FIELD =====
+    learningCycleCompletionId: { type: mongoose.Schema.Types.ObjectId, ref: "ChapterCompletion", default: null },
+
     paperStatus: {
       type: String,
       enum: ["Pending", "Completed"],

@@ -96,52 +96,61 @@ const buildVerificationPrompt = ({
     keywords = [],
     language
 }) => {
-    const targetLanguage = String(language || "English").trim() || "English";
     return `
-You are an expert school teacher and assessment-question writer.
+You are an expert teacher.
 
-Generate EXACTLY 3 NEW multiple-choice questions for the factor below.
+Generate EXACTLY 3 NEW multiple-choice questions.
 
-TARGET LANGUAGE (MANDATORY): ${targetLanguage}
-- Write every question, every option, and all learner-facing text entirely in ${targetLanguage}.
-- Do not switch to English unless a technical term, symbol, formula, or proper noun is conventionally written that way.
-- Preserve the script and terminology used by the target language.
-- The JSON property names and answer labels A, B, C, D must remain exactly as specified.
+The student has already studied the topic using YouTube videos and PDF notes.
 
-Topic: ${topic}
-Learning Objective: ${learningObjective}
-Important Keywords: ${Array.isArray(keywords) ? keywords.join(", ") : ""}
+Use the following learning metadata.
 
-Original Question: ${originalQuestion?.question || ""}
-Original Choices: ${JSON.stringify(originalQuestion?.choices || {}, null, 2)}
+Topic:
+${topic}
 
-Rules:
-1. Generate EXACTLY 3 distinct new MCQs.
-2. Do NOT copy or merely translate the original question.
-3. Test the same factor/concept and stay within the learning objective.
-4. Keep difficulty appropriate to the original paper/class.
-5. Each question must have exactly four options labelled A, B, C and D.
-6. correctAnswer must be exactly one of A, B, C or D.
-7. Do not include explanations.
-8. Return a JSON OBJECT with a single property named "questions" containing an array of exactly 3 question objects.
-9. Return only valid JSON. Do not use markdown or trailing commas.
+Learning Objective:
+${learningObjective}
 
-Required JSON shape:
-{
-  "questions": [
-    {
-      "questionNumber": 1,
-      "question": "Question text in ${targetLanguage}",
-      "choices": {
-        "A": "Option A in ${targetLanguage}",
-        "B": "Option B in ${targetLanguage}",
-        "C": "Option C in ${targetLanguage}",
-        "D": "Option D in ${targetLanguage}"
-      },
-      "correctAnswer": "A"
-    }
-  ]
-}
+Important Keywords:
+${Array.isArray(keywords) ? keywords.join(", ") : ""}
+
+Original Question:
+${originalQuestion?.question}
+
+Original Choices:
+${JSON.stringify(originalQuestion?.choices, null, 2)}
+
+Correct Answer:
+${originalQuestion?.correctAnswer}
+
+Rules
+
+1. Generate EXACTLY 3 NEW MCQs.
+2. Do NOT copy the original question.
+3. Test the SAME concept.
+4. Use the provided topic, learning objective and keywords while generating questions.
+5. Difficulty should be similar.
+6. Every question must have options A, B, C and D.
+7. Correct answer must be A/B/C/D.
+8. Return ONLY valid JSON.
+9. Do NOT return markdown.
+10. Do NOT return explanation.
+
+[
+  {
+    "questionNumber":1,
+    "question":"Question text",
+    "choices":{
+      "A":"Option A",
+      "B":"Option B",
+      "C":"Option C",
+      "D":"Option D",
+    },
+    "correctAnswer":"A"
+  }
+]
+
+Language: ${language}
 `;
 };
 

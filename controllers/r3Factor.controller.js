@@ -151,15 +151,7 @@ const normalizeQuestion = (q) => ({
   correctAnswer: String(q.correctAnswer || "").trim().toUpperCase(),
 });
 
-// Unicode-aware duplicate key: preserve letters and numbers from Hindi and other scripts.
-// The previous ASCII-only expression removed non-English question text entirely,
-// making every such question produce the same empty key and be rejected as a duplicate.
-const questionKey = (q) => String(q?.question || "")
-  .normalize("NFKC")
-  .toLocaleLowerCase()
-  .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
-  .replace(/\s+/g, " ")
-  .trim();
+const questionKey = (q) => String(q.question || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 exports.getOrGenerate = async (req, res) => {
   try {
